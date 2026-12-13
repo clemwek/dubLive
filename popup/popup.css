@@ -309,6 +309,23 @@ input[type="range"] {
   user-select: none;
 }
 
+.highlight-toggle {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.toggle-title {
+  display: block;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.toggle-desc {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 .toggle-row.sub-toggle {
   padding-left: 12px;
   font-size: 12px;

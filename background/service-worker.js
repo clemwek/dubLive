@@ -141,8 +141,11 @@ async function startDubbing({ tabId, tabTitle, streamId, settings }) {
         targetLanguage: settings.targetLanguage,
         voiceName: settings.voiceName,
         model: settings.model,
+        splitBackground: settings.splitBackground,
+        backgroundVolume: settings.backgroundVolume,
         originalVolume: settings.originalVolume,
-        dubbedVolume: settings.dubbedVolume
+        dubbedVolume: settings.dubbedVolume,
+        lipSyncEnabled: settings.lipSyncEnabled
       }
     });
 
@@ -209,8 +212,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         try {
           await chrome.runtime.sendMessage({
             type: MSG.OFFSCREEN_UPDATE_AUDIO,
+            splitBackground: message.splitBackground,
+            backgroundVolume: message.backgroundVolume,
             originalVolume: message.originalVolume,
-            dubbedVolume: message.dubbedVolume
+            dubbedVolume: message.dubbedVolume,
+            lipSyncEnabled: message.lipSyncEnabled
           });
         } catch {
           // Offscreen may not be ready

@@ -56,7 +56,23 @@
     </section>
 
     <section class="card" aria-label="Audio mixer and subtitles">
-      <div class="slider-field">
+      <label class="toggle-row highlight-toggle">
+        <div>
+          <span class="toggle-title">Split background &amp; vocals</span>
+          <span class="toggle-desc">Keep music &amp; SFX, suppress speech</span>
+        </div>
+        <input type="checkbox" id="splitBackground" checked>
+      </label>
+
+      <div class="slider-field" id="backgroundVolumeRow">
+        <div class="slider-header">
+          <label for="backgroundVolume">Background Sound</label>
+          <span class="slider-value" id="backgroundVolumeValue">65%</span>
+        </div>
+        <input type="range" id="backgroundVolume" min="0" max="100" step="5" value="65">
+      </div>
+
+      <div class="slider-field" id="originalVolumeRow" hidden>
         <div class="slider-header">
           <label for="originalVolume">Original Audio</label>
           <span class="slider-value" id="originalVolumeValue">0% (Muted)</span>

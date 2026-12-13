@@ -13,6 +13,11 @@ const els = {
   meterFill: document.getElementById('meterFill'),
   dubMeterFill: document.getElementById('dubMeterFill'),
   debugLine: document.getElementById('debugLine'),
+  splitBackground: document.getElementById('splitBackground'),
+  backgroundVolumeRow: document.getElementById('backgroundVolumeRow'),
+  backgroundVolume: document.getElementById('backgroundVolume'),
+  backgroundVolumeValue: document.getElementById('backgroundVolumeValue'),
+  originalVolumeRow: document.getElementById('originalVolumeRow'),
   originalVolume: document.getElementById('originalVolume'),
   originalVolumeValue: document.getElementById('originalVolumeValue'),
   dubbedVolume: document.getElementById('dubbedVolume'),
@@ -65,9 +70,17 @@ function showError(message) {
 }
 
 function updateVolumeLabels() {
+  const bg = Number(els.backgroundVolume.value);
+  els.backgroundVolumeValue.textContent = bg === 0 ? '0% (Muted)' : `${bg}%`;
   const orig = Number(els.originalVolume.value);
   els.originalVolumeValue.textContent = orig === 0 ? '0% (Muted)' : `${orig}%`;
   els.dubbedVolumeValue.textContent = `${els.dubbedVolume.value}%`;
+}
+
+function updateSplitUiState() {
+  const split = els.splitBackground.checked;
+  els.backgroundVolumeRow.hidden = !split;
+  els.originalVolumeRow.hidden = split;
 }
 
 function updateKeyBadge() {
@@ -140,6 +153,8 @@ async function saveSettings(patch) {
 }
 
 async function pushLiveAudioSettings() {
+  const splitBackground = els.splitBackground.checked;
+  const backgroundVolume = Number(els.backgroundVolume.value);
   const originalVolume = Number(els.originalVolume.value);
   const dubbedVolume = Number(els.dubbedVolume.value);
   const lipSyncEnabled = els.lipSyncEnabled.checked;
@@ -147,6 +162,8 @@ async function pushLiveAudioSettings() {
   const showOriginalSubtitle = els.showOriginalSubtitle.checked;
 
   await saveSettings({
+    splitBackground,
+    backgroundVolume,
     originalVolume,
     dubbedVolume,
     lipSyncEnabled,
@@ -157,6 +174,8 @@ async function pushLiveAudioSettings() {
   try {
     await chrome.runtime.sendMessage({
       type: MSG.UPDATE_AUDIO_SETTINGS,
+      splitBackground,
+      backgroundVolume,
       originalVolume,
       dubbedVolume,
       lipSyncEnabled,
@@ -248,6 +267,8 @@ async function init() {
   const settings = await readSettings();
   els.languageSelect.value = settings.targetLanguage;
   els.voiceSelect.value = settings.voiceName;
+  els.splitBackground.checked = Boolean(settings.splitBackground);
+  els.backgroundVolume.value = String(settings.backgroundVolume);
   els.originalVolume.value = String(settings.originalVolume);
   els.dubbedVolume.value = String(settings.dubbedVolume);
   els.lipSyncEnabled.checked = Boolean(settings.lipSyncEnabled);
@@ -257,6 +278,7 @@ async function init() {
   els.modelInput.value = settings.model || DEFAULT_SETTINGS.model;
 
   updateVolumeLabels();
+  updateSplitUiState();
   updateKeyBadge();
   updateSubtitleToggleState();
 
@@ -278,6 +300,16 @@ async function init() {
 
   els.voiceSelect.addEventListener('change', async () => {
     await saveSettings({ voiceName: els.voiceSelect.value });
+  });
+
+  els.splitBackground.addEventListener('change', () => {
+    updateSplitUiState();
+    pushLiveAudioSettings();
+  });
+
+  els.backgroundVolume.addEventListener('input', () => {
+    updateVolumeLabels();
+    pushLiveAudioSettings();
   });
 
   els.originalVolume.addEventListener('input', () => {

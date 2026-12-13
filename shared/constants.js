@@ -3,6 +3,8 @@ export const DEFAULT_SETTINGS = {
   targetLanguage: 'English',
   voiceName: 'Puck',
   model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+  splitBackground: true,
+  backgroundVolume: 65,
   originalVolume: 0,
   dubbedVolume: 100,
   subtitlesEnabled: true,

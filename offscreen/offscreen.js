@@ -13,10 +13,17 @@ const MIN_CHUNKS_FOR_PAUSE_END = 12; // 1.2s before ending on a brief dip
 const PAUSE_CHUNKS_TO_END = 3; // 300ms dip ends segment
 const MAX_CHUNKS_PER_SEGMENT = 40; // 4.0s max continuous segment before forcing translation
 
+const MAX_LOOKAHEAD_DELAY_SEC = 10.0;
+const DUCKED_BG_GAIN = 0.45;
+
 let mediaStream = null;
 let audioCtx = null;
 let workletNode = null;
 let originalGain = null;
+let bgVolumeGain = null;
+let bgDuckGain = null;
+let bgSyncGate = null;
+let bgDelayNode = null;
 let dubbedGain = null;
 let ws = null;
 
@@ -30,13 +37,20 @@ let currentOriginalText = '';
 let lastLevelSentAt = 0;
 let lastDubRms = 0;
 
-// Segment & telemetry state
+// Segment, sync & telemetry state
 let inActivity = false;
 let segmentChunks = 0;
 let quietChunks = 0;
 let chunksSent = 0;
 let audioChunksReceived = 0;
 let turnHasAudio = false;
+
+let lipSyncActive = true;
+let splitBackgroundActive = true;
+let currentBgVolume = 65;
+let currentOrigVolume = 0;
+let firstSpeechAtMs = null;
+let bgDelayLocked = false;
 
 function buildSystemInstruction(targetLanguage) {
   return [
@@ -85,6 +99,116 @@ async function sendRuntimeMessage(payload) {
   }
 }
 
+/**
+ * Builds a stereo Mid/Side vocal-suppression graph:
+ * - Side channel (L - R) keeps stereo music, room ambience, and SFX while cancelling center-panned dialogue.
+ * - Mid channel (L + R) keeps sub-bass (< 180 Hz) and high shimmer (> 4.2 kHz), cutting out the speech band.
+ */
+function buildVocalRemovedBranch(ctx, sourceNode, destinationNode) {
+  const splitter = ctx.createChannelSplitter(2);
+  const merger = ctx.createChannelMerger(2);
+  sourceNode.connect(splitter);
+
+  // Side channel: S = (L - R) * 0.85, routed +S to Left and -S to Right to preserve stereo image
+  const sidePosL = ctx.createGain();
+  sidePosL.gain.value = 0.85;
+  const sideNegR = ctx.createGain();
+  sideNegR.gain.value = -0.85;
+  const sideBus = ctx.createGain();
+  sideBus.gain.value = 1.0;
+
+  splitter.connect(sidePosL, 0);
+  splitter.connect(sideNegR, 1);
+  sidePosL.connect(sideBus);
+  sideNegR.connect(sideBus);
+
+  const sideInvertForRight = ctx.createGain();
+  sideInvertForRight.gain.value = -1.0;
+  sideBus.connect(merger, 0, 0);
+  sideBus.connect(sideInvertForRight);
+  sideInvertForRight.connect(merger, 0, 1);
+
+  // Mid channel: M = (L + R) * 0.5, keeping bass (< 180 Hz) and air (> 4200 Hz) outside vocal formants
+  const midL = ctx.createGain();
+  midL.gain.value = 0.5;
+  const midR = ctx.createGain();
+  midR.gain.value = 0.5;
+  const midBus = ctx.createGain();
+  midBus.gain.value = 1.0;
+
+  splitter.connect(midL, 0);
+  splitter.connect(midR, 1);
+  midL.connect(midBus);
+  midR.connect(midBus);
+
+  const bassFilter = ctx.createBiquadFilter();
+  bassFilter.type = 'lowpass';
+  bassFilter.frequency.value = 180;
+  bassFilter.Q.value = 0.7;
+  const bassGain = ctx.createGain();
+  bassGain.gain.value = 0.8;
+
+  midBus.connect(bassFilter);
+  bassFilter.connect(bassGain);
+  bassGain.connect(merger, 0, 0);
+  bassGain.connect(merger, 0, 1);
+
+  const airFilter = ctx.createBiquadFilter();
+  airFilter.type = 'highpass';
+  airFilter.frequency.value = 4200;
+  airFilter.Q.value = 0.7;
+  const airGain = ctx.createGain();
+  airGain.gain.value = 0.6;
+
+  midBus.connect(airFilter);
+  airFilter.connect(airGain);
+  airGain.connect(merger, 0, 0);
+  airGain.connect(merger, 0, 1);
+
+  merger.connect(destinationNode);
+}
+
+function applyMixGains() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+
+  if (bgVolumeGain) {
+    const targetBg = splitBackgroundActive
+      ? Math.max(0, Math.min(1, currentBgVolume / 100))
+      : 0;
+    bgVolumeGain.gain.setTargetAtTime(targetBg, now, 0.04);
+  }
+
+  if (originalGain) {
+    const targetOrig = splitBackgroundActive
+      ? 0
+      : Math.max(0, Math.min(1, currentOrigVolume / 100));
+    originalGain.gain.setTargetAtTime(targetOrig, now, 0.04);
+  }
+}
+
+function updateDucking(isDubbingNow) {
+  if (!bgDuckGain || !audioCtx) return;
+  const target = isDubbingNow ? DUCKED_BG_GAIN : 1.0;
+  const timeConstant = isDubbingNow ? 0.08 : 0.35;
+  bgDuckGain.gain.setTargetAtTime(target, audioCtx.currentTime, timeConstant);
+}
+
+function lockBackgroundDelayIfNeeded() {
+  if (!audioCtx || !bgDelayNode || !bgSyncGate || bgDelayLocked) return;
+  bgDelayLocked = true;
+
+  const now = audioCtx.currentTime;
+  if (lipSyncActive && firstSpeechAtMs !== null) {
+    const elapsedSec = (performance.now() - firstSpeechAtMs) / 1000;
+    const clampedDelay = Math.max(0, Math.min(MAX_LOOKAHEAD_DELAY_SEC - 0.2, elapsedSec));
+    bgDelayNode.delayTime.setValueAtTime(clampedDelay, now);
+  } else {
+    bgDelayNode.delayTime.setValueAtTime(0, now);
+  }
+  bgSyncGate.gain.setTargetAtTime(1.0, now, 0.06);
+}
+
 function stopScheduledPlayback() {
   for (const source of activeSources) {
     try {
@@ -95,6 +219,7 @@ function stopScheduledPlayback() {
   }
   activeSources.clear();
   lastDubRms = 0;
+  updateDucking(false);
   if (audioCtx) {
     nextPlayTime = audioCtx.currentTime;
   }
@@ -117,6 +242,7 @@ async function schedulePcmPlayback(base64Pcm, mimeType) {
   audioChunksReceived += 1;
   if (!turnHasAudio) {
     turnHasAudio = true;
+    lockBackgroundDelayIfNeeded();
     sendRuntimeMessage({ type: MSG.OFFSCREEN_DUB_START });
   }
 
@@ -148,10 +274,13 @@ async function schedulePcmPlayback(base64Pcm, mimeType) {
   nextPlayTime += audioBuffer.duration;
 
   activeSources.add(source);
+  updateDucking(true);
+
   source.onended = () => {
     activeSources.delete(source);
     if (activeSources.size === 0) {
       lastDubRms = 0;
+      updateDucking(false);
     }
   };
 }
@@ -229,6 +358,8 @@ async function cleanup() {
   chunksSent = 0;
   audioChunksReceived = 0;
   turnHasAudio = false;
+  firstSpeechAtMs = null;
+  bgDelayLocked = false;
 
   stopScheduledPlayback();
 
@@ -267,6 +398,10 @@ async function cleanup() {
   }
 
   originalGain = null;
+  bgVolumeGain = null;
+  bgDuckGain = null;
+  bgSyncGate = null;
+  bgDelayNode = null;
   dubbedGain = null;
 
   if (mediaStream) {
@@ -289,9 +424,17 @@ async function startSession(config) {
     targetLanguage,
     voiceName,
     model,
+    splitBackground = true,
+    backgroundVolume = 65,
     originalVolume = 0,
-    dubbedVolume = 100
+    dubbedVolume = 100,
+    lipSyncEnabled = true
   } = config;
+
+  lipSyncActive = Boolean(lipSyncEnabled);
+  splitBackgroundActive = Boolean(splitBackground);
+  currentBgVolume = backgroundVolume;
+  currentOrigVolume = originalVolume;
 
   // 1. Capture the tab's audio stream (Chrome automatically mutes the tab's native audio output)
   mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -315,11 +458,32 @@ async function startSession(config) {
 
   const tabSource = audioCtx.createMediaStreamSource(mediaStream);
 
-  // Branch A: Original tab audio through gain node (0% = muted/replaced, >0% = ducked background)
+  // Shared delay + sync gate for tab background / original audio so it stays aligned with delayed video
+  bgDelayNode = audioCtx.createDelay(MAX_LOOKAHEAD_DELAY_SEC);
+  bgDelayNode.delayTime.value = 0;
+
+  bgSyncGate = audioCtx.createGain();
+  // When lip-sync is enabled, hold background audio muted until the delayed video begins playing
+  bgSyncGate.gain.value = lipSyncActive ? 0 : 1;
+
+  bgDelayNode.connect(bgSyncGate);
+  bgSyncGate.connect(audioCtx.destination);
+
+  // Branch A1: Vocal-removed Background Sound stem with auto-ducking
+  bgVolumeGain = audioCtx.createGain();
+  bgDuckGain = audioCtx.createGain();
+  bgDuckGain.gain.value = 1.0;
+
+  buildVocalRemovedBranch(audioCtx, tabSource, bgDuckGain);
+  bgDuckGain.connect(bgVolumeGain);
+  bgVolumeGain.connect(bgDelayNode);
+
+  // Branch A2: Raw original tab audio (used when Split Background & Vocals is OFF)
   originalGain = audioCtx.createGain();
-  originalGain.gain.value = Math.max(0, Math.min(1, originalVolume / 100));
   tabSource.connect(originalGain);
-  originalGain.connect(audioCtx.destination);
+  originalGain.connect(bgDelayNode);
+
+  applyMixGains();
 
   // Branch B: AudioWorklet dynamically resamples from native sampleRate -> 16 kHz PCM16
   await audioCtx.audioWorklet.addModule(chrome.runtime.getURL('offscreen/pcm-processor.js'));
@@ -439,6 +603,9 @@ async function startSession(config) {
       inActivity = true;
       segmentChunks = 0;
       quietChunks = 0;
+      if (firstSpeechAtMs === null) {
+        firstSpeechAtMs = performance.now();
+      }
       sendRuntimeMessage({ type: MSG.OFFSCREEN_SPEECH_START });
       ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
     }
@@ -491,11 +658,33 @@ async function startSession(config) {
   };
 }
 
-function updateAudioSettings({ originalVolume, dubbedVolume }) {
-  if (originalGain && audioCtx && typeof originalVolume === 'number') {
-    const val = Math.max(0, Math.min(1, originalVolume / 100));
-    originalGain.gain.setTargetAtTime(val, audioCtx.currentTime, 0.03);
+function updateAudioSettings({
+  splitBackground,
+  backgroundVolume,
+  originalVolume,
+  dubbedVolume,
+  lipSyncEnabled
+}) {
+  if (typeof splitBackground === 'boolean') {
+    splitBackgroundActive = splitBackground;
   }
+  if (typeof backgroundVolume === 'number') {
+    currentBgVolume = backgroundVolume;
+  }
+  if (typeof originalVolume === 'number') {
+    currentOrigVolume = originalVolume;
+  }
+  if (typeof lipSyncEnabled === 'boolean') {
+    lipSyncActive = lipSyncEnabled;
+    if (!lipSyncActive && bgDelayNode && bgSyncGate && audioCtx) {
+      bgDelayNode.delayTime.setValueAtTime(0, audioCtx.currentTime);
+      bgSyncGate.gain.setTargetAtTime(1.0, audioCtx.currentTime, 0.04);
+      bgDelayLocked = true;
+    }
+  }
+
+  applyMixGains();
+
   if (dubbedGain && audioCtx && typeof dubbedVolume === 'number') {
     const val = Math.max(0, Math.min(2, dubbedVolume / 100));
     dubbedGain.gain.setTargetAtTime(val, audioCtx.currentTime, 0.03);
