@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Live Video Dubber</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-dot" id="statusDot" aria-hidden="true"></span>
+        <div>
+          <h1 class="title">Live Video Dubber</h1>
+          <p class="subtitle" id="statusText">Ready to dub this tab</p>
+        </div>
+      </div>
+      <span class="status-pill" id="statusPill">Idle</span>
+    </header>
+
+    <div class="alert" id="errorBanner" role="alert" hidden></div>
+
+    <section class="card" aria-label="Translation settings">
+      <div class="grid-2">
+        <label class="field">
+          <span class="field-label">Target Language</span>
+          <select id="languageSelect"></select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">Dubbed Voice</span>
+          <select id="voiceSelect"></select>
+        </label>
+      </div>
+
+      <button type="button" id="toggleBtn" class="primary-btn">
+        <span id="toggleBtnLabel">Start Live Dubbing</span>
+      </button>
+
+      <div class="meters" id="meterRow" hidden>
+        <div class="meter-row">
+          <span class="meter-label">Tab Audio</span>
+          <div class="meter-track" aria-hidden="true">
+            <div class="meter-fill" id="meterFill"></div>
+          </div>
+        </div>
+        <div class="meter-row">
+          <span class="meter-label">Dub Voice</span>
+          <div class="meter-track" aria-hidden="true">
+            <div class="meter-fill dub" id="dubMeterFill"></div>
+          </div>
+        </div>
+        <div class="debug-line" id="debugLine">Sent: 0 · Recv: 0</div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Audio mixer and subtitles">
+      <div class="slider-field">
+        <div class="slider-header">
+          <label for="originalVolume">Original Audio</label>
+          <span class="slider-value" id="originalVolumeValue">0% (Muted)</span>
+        </div>
+        <input type="range" id="originalVolume" min="0" max="100" step="5" value="0">
+      </div>
+
+      <div class="slider-field">
+        <div class="slider-header">
+          <label for="dubbedVolume">Dubbed Voice</label>
+          <span class="slider-value" id="dubbedVolumeValue">100%</span>
+        </div>
+        <input type="range" id="dubbedVolume" min="0" max="150" step="5" value="100">
+      </div>
+
+      <div class="toggles">
+        <label class="toggle-row">
+          <span>Live translated subtitles</span>
+          <input type="checkbox" id="subtitlesEnabled" checked>
+        </label>
+
+        <label class="toggle-row sub-toggle" id="showOriginalRow">
+          <span>Also show original speech</span>
+          <input type="checkbox" id="showOriginalSubtitle">
+        </label>
+      </div>
+    </section>
+
+    <details class="card settings-details" id="apiDetails">
+      <summary class="settings-summary">
+        <span>Gemini API &amp; Model Settings</span>
+        <span class="key-badge" id="keyBadge">Not set</span>
+      </summary>
+
+      <div class="settings-body">
+        <label class="field">
+          <span class="field-label">Gemini API Key</span>
+          <div class="input-group">
+            <input
+              type="password"
+              id="apiKeyInput"
+              placeholder="AIza..."
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button type="button" id="toggleKeyBtn" class="icon-btn" aria-label="Show API key">
+              Show
+            </button>
+          </div>
+          <span class="hint">
+            Stored locally in Chrome. Get a key from
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.
+          </span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">Gemini Live Model</span>
+          <input
+            type="text"
+            id="modelInput"
+            list="modelPresets"
+            placeholder="gemini-2.5-flash-native-audio-preview-12-2025"
+            spellcheck="false"
+          >
+          <datalist id="modelPresets"></datalist>
+        </label>
+      </div>
+    </details>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,80 @@
+export const DEFAULT_SETTINGS = {
+  apiKey: '',
+  targetLanguage: 'English',
+  voiceName: 'Puck',
+  model: 'gemini-2.5-flash-native-audio-preview-12-2025',
+  originalVolume: 0,
+  dubbedVolume: 100,
+  subtitlesEnabled: true,
+  showOriginalSubtitle: false
+};
+
+export const LANGUAGES = [
+  'English',
+  'Spanish',
+  'French',
+  'German',
+  'Italian',
+  'Portuguese',
+  'Japanese',
+  'Korean',
+  'Mandarin Chinese',
+  'Arabic',
+  'Hindi',
+  'Russian',
+  'Dutch',
+  'Polish',
+  'Turkish',
+  'Swedish',
+  'Vietnamese',
+  'Thai',
+  'Indonesian',
+  'Ukrainian'
+];
+
+export const VOICES = [
+  { id: 'Puck', label: 'Puck (Upbeat)' },
+  { id: 'Charon', label: 'Charon (Informative)' },
+  { id: 'Kore', label: 'Kore (Firm)' },
+  { id: 'Fenrir', label: 'Fenrir (Excitable)' },
+  { id: 'Aoede', label: 'Aoede (Breezy)' },
+  { id: 'Zephyr', label: 'Zephyr (Bright)' }
+];
+
+export const MODELS = [
+  {
+    id: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    label: 'Gemini 2.5 Flash Native Audio (Preview)'
+  },
+  {
+    id: 'gemini-2.5-flash-native-audio-latest',
+    label: 'Gemini 2.5 Flash Native Audio (Latest)'
+  }
+];
+
+export const MSG = {
+  // Popup -> Service Worker
+  START_DUBBING: 'START_DUBBING',
+  STOP_DUBBING: 'STOP_DUBBING',
+  GET_STATE: 'GET_STATE',
+  UPDATE_AUDIO_SETTINGS: 'UPDATE_AUDIO_SETTINGS',
+
+  // Service Worker -> Offscreen
+  OFFSCREEN_START: 'OFFSCREEN_START',
+  OFFSCREEN_STOP: 'OFFSCREEN_STOP',
+  OFFSCREEN_UPDATE_AUDIO: 'OFFSCREEN_UPDATE_AUDIO',
+
+  // Offscreen -> Service Worker
+  OFFSCREEN_STATUS: 'OFFSCREEN_STATUS',
+  OFFSCREEN_SUBTITLE: 'OFFSCREEN_SUBTITLE',
+  OFFSCREEN_ERROR: 'OFFSCREEN_ERROR',
+  OFFSCREEN_LEVEL: 'OFFSCREEN_LEVEL',
+
+  // Service Worker -> Content Script
+  SUBTITLE_UPDATE: 'SUBTITLE_UPDATE',
+  SUBTITLE_CONFIG: 'SUBTITLE_CONFIG',
+  SUBTITLE_CLEAR: 'SUBTITLE_CLEAR',
+
+  // Service Worker -> Popup (broadcast)
+  STATE_CHANGED: 'STATE_CHANGED'
+};
