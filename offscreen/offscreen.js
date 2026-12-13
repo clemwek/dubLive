@@ -36,6 +36,7 @@ let segmentChunks = 0;
 let quietChunks = 0;
 let chunksSent = 0;
 let audioChunksReceived = 0;
+let turnHasAudio = false;
 
 function buildSystemInstruction(targetLanguage) {
   return [
@@ -114,6 +115,10 @@ async function schedulePcmPlayback(base64Pcm, mimeType) {
   if (pcm16.length === 0) return;
 
   audioChunksReceived += 1;
+  if (!turnHasAudio) {
+    turnHasAudio = true;
+    sendRuntimeMessage({ type: MSG.OFFSCREEN_DUB_START });
+  }
 
   const sampleRate = parseSampleRate(mimeType);
   const float32 = new Float32Array(pcm16.length);
@@ -208,6 +213,7 @@ function handleServerMessage(data) {
     }
     currentTranslatedText = '';
     currentOriginalText = '';
+    turnHasAudio = false;
   }
 }
 
@@ -222,6 +228,7 @@ async function cleanup() {
   quietChunks = 0;
   chunksSent = 0;
   audioChunksReceived = 0;
+  turnHasAudio = false;
 
   stopScheduledPlayback();
 
@@ -432,6 +439,7 @@ async function startSession(config) {
       inActivity = true;
       segmentChunks = 0;
       quietChunks = 0;
+      sendRuntimeMessage({ type: MSG.OFFSCREEN_SPEECH_START });
       ws.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
     }
 

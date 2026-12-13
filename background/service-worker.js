@@ -97,6 +97,7 @@ async function stopDubbing(errorMessage = null) {
     }
     if (previousTabId) {
       await sendToTab(previousTabId, { type: MSG.SUBTITLE_CLEAR });
+      await sendToTab(previousTabId, { type: MSG.SYNC_STOP });
     }
   } finally {
     await setSessionState({
@@ -164,6 +165,10 @@ async function startDubbing({ tabId, tabTitle, streamId, settings }) {
       language: settings.targetLanguage
     });
 
+    if (settings.lipSyncEnabled) {
+      await sendToTab(tabId, { type: MSG.SYNC_INIT });
+    }
+
     return { ok: true };
   } catch (err) {
     const message = err?.message || 'Failed to start live dubbing.';
@@ -217,6 +222,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             showOriginal: message.showOriginalSubtitle,
             language: state.targetLanguage
           });
+          if (typeof message.lipSyncEnabled === 'boolean') {
+            await sendToTab(state.tabId, {
+              type: message.lipSyncEnabled ? MSG.SYNC_INIT : MSG.SYNC_STOP
+            });
+          }
         }
       }
       sendResponse({ ok: true });
@@ -238,6 +248,24 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         isFinal: message.isFinal,
         language: state.targetLanguage
       });
+    })();
+    return;
+  }
+
+  if (message.type === MSG.OFFSCREEN_SPEECH_START) {
+    (async () => {
+      const state = await getSessionState();
+      if (state.status !== 'active' || !state.tabId) return;
+      await sendToTab(state.tabId, { type: MSG.SYNC_SPEECH_START });
+    })();
+    return;
+  }
+
+  if (message.type === MSG.OFFSCREEN_DUB_START) {
+    (async () => {
+      const state = await getSessionState();
+      if (state.status !== 'active' || !state.tabId) return;
+      await sendToTab(state.tabId, { type: MSG.SYNC_DUB_START });
     })();
     return;
   }

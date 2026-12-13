@@ -17,6 +17,7 @@ const els = {
   originalVolumeValue: document.getElementById('originalVolumeValue'),
   dubbedVolume: document.getElementById('dubbedVolume'),
   dubbedVolumeValue: document.getElementById('dubbedVolumeValue'),
+  lipSyncEnabled: document.getElementById('lipSyncEnabled'),
   subtitlesEnabled: document.getElementById('subtitlesEnabled'),
   showOriginalSubtitle: document.getElementById('showOriginalSubtitle'),
   showOriginalRow: document.getElementById('showOriginalRow'),
@@ -141,12 +142,14 @@ async function saveSettings(patch) {
 async function pushLiveAudioSettings() {
   const originalVolume = Number(els.originalVolume.value);
   const dubbedVolume = Number(els.dubbedVolume.value);
+  const lipSyncEnabled = els.lipSyncEnabled.checked;
   const subtitlesEnabled = els.subtitlesEnabled.checked;
   const showOriginalSubtitle = els.showOriginalSubtitle.checked;
 
   await saveSettings({
     originalVolume,
     dubbedVolume,
+    lipSyncEnabled,
     subtitlesEnabled,
     showOriginalSubtitle
   });
@@ -156,6 +159,7 @@ async function pushLiveAudioSettings() {
       type: MSG.UPDATE_AUDIO_SETTINGS,
       originalVolume,
       dubbedVolume,
+      lipSyncEnabled,
       subtitlesEnabled,
       showOriginalSubtitle
     });
@@ -246,6 +250,7 @@ async function init() {
   els.voiceSelect.value = settings.voiceName;
   els.originalVolume.value = String(settings.originalVolume);
   els.dubbedVolume.value = String(settings.dubbedVolume);
+  els.lipSyncEnabled.checked = Boolean(settings.lipSyncEnabled);
   els.subtitlesEnabled.checked = Boolean(settings.subtitlesEnabled);
   els.showOriginalSubtitle.checked = Boolean(settings.showOriginalSubtitle);
   els.apiKeyInput.value = settings.apiKey || '';
@@ -282,6 +287,10 @@ async function init() {
 
   els.dubbedVolume.addEventListener('input', () => {
     updateVolumeLabels();
+    pushLiveAudioSettings();
+  });
+
+  els.lipSyncEnabled.addEventListener('change', () => {
     pushLiveAudioSettings();
   });
 

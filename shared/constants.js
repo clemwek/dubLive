@@ -6,7 +6,8 @@ export const DEFAULT_SETTINGS = {
   originalVolume: 0,
   dubbedVolume: 100,
   subtitlesEnabled: true,
-  showOriginalSubtitle: false
+  showOriginalSubtitle: false,
+  lipSyncEnabled: true
 };
 
 export const LANGUAGES = [
@@ -69,11 +70,17 @@ export const MSG = {
   OFFSCREEN_SUBTITLE: 'OFFSCREEN_SUBTITLE',
   OFFSCREEN_ERROR: 'OFFSCREEN_ERROR',
   OFFSCREEN_LEVEL: 'OFFSCREEN_LEVEL',
+  OFFSCREEN_SPEECH_START: 'OFFSCREEN_SPEECH_START',
+  OFFSCREEN_DUB_START: 'OFFSCREEN_DUB_START',
 
   // Service Worker -> Content Script
   SUBTITLE_UPDATE: 'SUBTITLE_UPDATE',
   SUBTITLE_CONFIG: 'SUBTITLE_CONFIG',
   SUBTITLE_CLEAR: 'SUBTITLE_CLEAR',
+  SYNC_INIT: 'SYNC_INIT',
+  SYNC_SPEECH_START: 'SYNC_SPEECH_START',
+  SYNC_DUB_START: 'SYNC_DUB_START',
+  SYNC_STOP: 'SYNC_STOP',
 
   // Service Worker -> Popup (broadcast)
   STATE_CHANGED: 'STATE_CHANGED'
