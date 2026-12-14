@@ -31,5 +31,14 @@
   "background": {
     "service_worker": "background/service-worker.js",
     "type": "module"
+  },
+  "commands": {
+    "toggle-dubbing": {
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "Alt+Shift+D"
+      },
+      "description": "Start or stop live video dubbing on the active tab"
+    }
   }
 }

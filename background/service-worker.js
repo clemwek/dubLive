@@ -33,7 +33,7 @@ async function updateBadge(status) {
     if (status === 'active') {
       await chrome.action.setBadgeText({ text: 'DUB' });
       await chrome.action.setBadgeBackgroundColor({ color: '#10B981' });
-    } else if (status === 'starting') {
+    } else if (status === 'starting' || status === 'reconnecting') {
       await chrome.action.setBadgeText({ text: '...' });
       await chrome.action.setBadgeBackgroundColor({ color: '#F59E0B' });
     } else {
@@ -138,11 +138,15 @@ async function startDubbing({ tabId, tabTitle, streamId, settings }) {
       config: {
         streamId,
         apiKey: settings.apiKey,
+        sourceLanguage: settings.sourceLanguage,
         targetLanguage: settings.targetLanguage,
+        contextHint: settings.contextHint,
         voiceName: settings.voiceName,
         model: settings.model,
         splitBackground: settings.splitBackground,
         backgroundVolume: settings.backgroundVolume,
+        vocalSuppression: settings.vocalSuppression,
+        duckingDepth: settings.duckingDepth,
         originalVolume: settings.originalVolume,
         dubbedVolume: settings.dubbedVolume,
         lipSyncEnabled: settings.lipSyncEnabled
@@ -161,10 +165,19 @@ async function startDubbing({ tabId, tabTitle, streamId, settings }) {
       error: null
     });
 
+    await chrome.storage.session.set({
+      transcriptEntries: [],
+      sessionStartedAt: Date.now(),
+      lastSubtitleAt: Date.now()
+    });
+
     await sendToTab(tabId, {
       type: MSG.SUBTITLE_CONFIG,
+      active: true,
       enabled: settings.subtitlesEnabled,
       showOriginal: settings.showOriginalSubtitle,
+      subtitleSize: settings.subtitleSize || DEFAULT_SETTINGS.subtitleSize,
+      subtitleOpacity: settings.subtitleOpacity ?? DEFAULT_SETTINGS.subtitleOpacity,
       language: settings.targetLanguage
     });
 
@@ -185,6 +198,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       const state = await getSessionState();
       sendResponse({ state });
+    })();
+    return true;
+  }
+
+  if (message.type === MSG.GET_TRANSCRIPT) {
+    (async () => {
+      const { transcriptEntries = [] } = await chrome.storage.session.get('transcriptEntries');
+      sendResponse({ entries: transcriptEntries });
+    })();
+    return true;
+  }
+
+  if (message.type === MSG.MINI_STOP_DUBBING) {
+    (async () => {
+      await stopDubbing(null);
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (message.type === MSG.MINI_TOGGLE_SUBTITLES) {
+    (async () => {
+      const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
+      const nextEnabled = !stored.subtitlesEnabled;
+      await chrome.storage.local.set({ subtitlesEnabled: nextEnabled });
+      const state = await getSessionState();
+      if (state.tabId) {
+        await sendToTab(state.tabId, {
+          type: MSG.SUBTITLE_CONFIG,
+          active: state.status === 'active' || state.status === 'reconnecting',
+          enabled: nextEnabled,
+          showOriginal: stored.showOriginalSubtitle,
+          subtitleSize: stored.subtitleSize,
+          subtitleOpacity: stored.subtitleOpacity,
+          language: state.targetLanguage
+        });
+      }
+      sendResponse({ ok: true, subtitlesEnabled: nextEnabled });
     })();
     return true;
   }
@@ -214,6 +265,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             type: MSG.OFFSCREEN_UPDATE_AUDIO,
             splitBackground: message.splitBackground,
             backgroundVolume: message.backgroundVolume,
+            vocalSuppression: message.vocalSuppression,
+            duckingDepth: message.duckingDepth,
             originalVolume: message.originalVolume,
             dubbedVolume: message.dubbedVolume,
             lipSyncEnabled: message.lipSyncEnabled
@@ -224,8 +277,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (state.tabId) {
           await sendToTab(state.tabId, {
             type: MSG.SUBTITLE_CONFIG,
+            active: true,
             enabled: message.subtitlesEnabled,
             showOriginal: message.showOriginalSubtitle,
+            subtitleSize: message.subtitleSize,
+            subtitleOpacity: message.subtitleOpacity,
             language: state.targetLanguage
           });
           if (typeof message.lipSyncEnabled === 'boolean') {
@@ -243,7 +299,37 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === MSG.OFFSCREEN_SUBTITLE) {
     (async () => {
       const state = await getSessionState();
-      if (state.status !== 'active' || !state.tabId) return;
+      if ((state.status !== 'active' && state.status !== 'reconnecting') || !state.tabId) return;
+
+      // Record finalized utterances for .srt / .txt export
+      if (message.isFinal && (message.translated || message.original)) {
+        const {
+          transcriptEntries = [],
+          sessionStartedAt = Date.now(),
+          lastSubtitleAt = sessionStartedAt
+        } = await chrome.storage.session.get([
+          'transcriptEntries',
+          'sessionStartedAt',
+          'lastSubtitleAt'
+        ]);
+        const now = Date.now();
+        const startMs = Math.max(0, lastSubtitleAt - sessionStartedAt);
+        const endMs = Math.max(startMs + 800, now - sessionStartedAt);
+        const nextEntries = [
+          ...transcriptEntries.slice(-1999),
+          {
+            startMs,
+            endMs,
+            translated: message.translated || '',
+            original: message.original || ''
+          }
+        ];
+        await chrome.storage.session.set({
+          transcriptEntries: nextEntries,
+          lastSubtitleAt: now
+        });
+      }
+
       const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
       if (!stored.subtitlesEnabled) return;
 
@@ -276,11 +362,70 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return;
   }
 
+  if (message.type === MSG.OFFSCREEN_STATUS) {
+    (async () => {
+      const state = await getSessionState();
+      if (state.status === 'idle' || state.status === 'stopping') return;
+      if (message.status === 'reconnecting' || message.status === 'active') {
+        await setSessionState({
+          status: message.status,
+          reconnectAttempt: message.attempt || 0
+        });
+      }
+    })();
+    return;
+  }
+
   if (message.type === MSG.OFFSCREEN_ERROR) {
     (async () => {
       await stopDubbing(message.error || 'Live dubbing connection lost.');
     })();
     return;
+  }
+});
+
+// Keyboard shortcut: Alt+Shift+D toggles live dubbing on the active tab
+chrome.commands.onCommand.addListener(async (command) => {
+  if (command !== 'toggle-dubbing') return;
+
+  const state = await getSessionState();
+  if (state.status === 'active' || state.status === 'reconnecting') {
+    await stopDubbing(null);
+    return;
+  }
+  if (state.status !== 'idle') return;
+
+  const settings = await chrome.storage.local.get(DEFAULT_SETTINGS);
+  const apiKey = (settings.apiKey || '').trim();
+  if (!apiKey) return;
+
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://')) {
+    return;
+  }
+
+  try {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ['content/subtitles.js']
+      });
+    } catch {
+      // Best-effort subtitle injection
+    }
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+    await startDubbing({
+      tabId: tab.id,
+      tabTitle: tab.title || '',
+      streamId,
+      settings: {
+        ...settings,
+        apiKey,
+        model: (settings.model || DEFAULT_SETTINGS.model).trim() || DEFAULT_SETTINGS.model
+      }
+    });
+  } catch (err) {
+    console.warn('[Live Video Dubber] Shortcut start failed:', err);
   }
 });
 

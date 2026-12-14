@@ -24,18 +24,36 @@
     <section class="card" aria-label="Translation settings">
       <div class="grid-2">
         <label class="field">
-          <span class="field-label">Target Language</span>
-          <select id="languageSelect"></select>
+          <span class="field-label">Source Language</span>
+          <select id="sourceLanguageSelect"></select>
         </label>
 
         <label class="field">
+          <span class="field-label">Target Language</span>
+          <select id="languageSelect"></select>
+        </label>
+      </div>
+
+      <div class="grid-2">
+        <label class="field">
           <span class="field-label">Dubbed Voice</span>
           <select id="voiceSelect"></select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">Context Hint</span>
+          <input
+            type="text"
+            id="contextHintInput"
+            placeholder="e.g. tech, anime, news"
+            maxlength="80"
+          >
         </label>
       </div>
 
       <button type="button" id="toggleBtn" class="primary-btn">
         <span id="toggleBtnLabel">Start Live Dubbing</span>
+        <kbd class="shortcut-kbd">Alt+Shift+D</kbd>
       </button>
 
       <div class="meters" id="meterRow" hidden>
@@ -55,7 +73,7 @@
       </div>
     </section>
 
-    <section class="card" aria-label="Audio mixer and subtitles">
+    <section class="card" aria-label="Audio mixer and sync">
       <label class="toggle-row highlight-toggle">
         <div>
           <span class="toggle-title">Split background &amp; vocals</span>
@@ -64,12 +82,32 @@
         <input type="checkbox" id="splitBackground" checked>
       </label>
 
-      <div class="slider-field" id="backgroundVolumeRow">
-        <div class="slider-header">
-          <label for="backgroundVolume">Background Sound</label>
-          <span class="slider-value" id="backgroundVolumeValue">65%</span>
+      <div id="backgroundControls">
+        <div class="slider-field">
+          <div class="slider-header">
+            <label for="backgroundVolume">Background Sound</label>
+            <span class="slider-value" id="backgroundVolumeValue">65%</span>
+          </div>
+          <input type="range" id="backgroundVolume" min="0" max="100" step="5" value="65">
         </div>
-        <input type="range" id="backgroundVolume" min="0" max="100" step="5" value="65">
+
+        <div class="grid-2 compact-sliders">
+          <div class="slider-field">
+            <div class="slider-header">
+              <label for="vocalSuppression">Vocal Cut</label>
+              <span class="slider-value" id="vocalSuppressionValue">85%</span>
+            </div>
+            <input type="range" id="vocalSuppression" min="0" max="100" step="5" value="85">
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-header">
+              <label for="duckingDepth">Auto-Duck</label>
+              <span class="slider-value" id="duckingDepthValue">55%</span>
+            </div>
+            <input type="range" id="duckingDepth" min="0" max="90" step="5" value="55">
+          </div>
+        </div>
       </div>
 
       <div class="slider-field" id="originalVolumeRow" hidden>
@@ -103,6 +141,35 @@
           <span>Also show original speech</span>
           <input type="checkbox" id="showOriginalSubtitle">
         </label>
+      </div>
+
+      <div class="subtitle-tools" id="subtitleTools">
+        <div class="grid-2">
+          <label class="field">
+            <span class="field-label">Subtitle Size</span>
+            <select id="subtitleSizeSelect">
+              <option value="small">Small</option>
+              <option value="medium" selected>Medium</option>
+              <option value="large">Large</option>
+            </select>
+          </label>
+
+          <div class="slider-field">
+            <div class="slider-header">
+              <label for="subtitleOpacity">Bg Opacity</label>
+              <span class="slider-value" id="subtitleOpacityValue">84%</span>
+            </div>
+            <input type="range" id="subtitleOpacity" min="20" max="100" step="4" value="84">
+          </div>
+        </div>
+
+        <div class="export-row">
+          <span class="field-label">Transcript</span>
+          <div class="export-btns">
+            <button type="button" id="exportSrtBtn" class="mini-action-btn">Export .SRT</button>
+            <button type="button" id="exportTxtBtn" class="mini-action-btn">Export .TXT</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -144,6 +211,11 @@
           >
           <datalist id="modelPresets"></datalist>
         </label>
+
+        <div class="test-conn-row">
+          <button type="button" id="testConnBtn" class="icon-btn">Test Connection</button>
+          <span class="test-conn-status" id="testConnStatus"></span>
+        </div>
       </div>
     </details>
   </main>

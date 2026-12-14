@@ -15,6 +15,8 @@ const MAX_CHUNKS_PER_SEGMENT = 40; // 4.0s max continuous segment before forcing
 
 const MAX_LOOKAHEAD_DELAY_SEC = 10.0;
 const DUCKED_BG_GAIN = 0.45;
+const MAX_RECONNECT_ATTEMPTS = 5;
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 
 let mediaStream = null;
 let audioCtx = null;
@@ -22,10 +24,15 @@ let workletNode = null;
 let originalGain = null;
 let bgVolumeGain = null;
 let bgDuckGain = null;
+let midVocalBleedGain = null;
 let bgSyncGate = null;
 let bgDelayNode = null;
 let dubbedGain = null;
 let ws = null;
+
+let lastSessionConfig = null;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
 
 let isSetupComplete = false;
 let isStopping = false;
@@ -48,20 +55,32 @@ let turnHasAudio = false;
 let lipSyncActive = true;
 let splitBackgroundActive = true;
 let currentBgVolume = 65;
+let currentVocalSuppression = 85;
+let currentDuckingDepth = 55;
 let currentOrigVolume = 0;
 let firstSpeechAtMs = null;
 let bgDelayLocked = false;
 
-function buildSystemInstruction(targetLanguage) {
-  return [
+function buildSystemInstruction(targetLanguage, sourceLanguage = 'Auto-detect', contextHint = '') {
+  const lines = [
     `You are a real-time simultaneous video dubbing interpreter.`,
-    `Listen to each incoming audio segment from a video and immediately speak the natural, accurate translation into ${targetLanguage}.`,
+    sourceLanguage && sourceLanguage !== 'Auto-detect'
+      ? `Listen to each incoming audio segment in ${sourceLanguage} and immediately speak the natural, accurate translation into ${targetLanguage}.`
+      : `Listen to each incoming audio segment from a video and immediately speak the natural, accurate translation into ${targetLanguage}.`
+  ];
+  if (contextHint && contextHint.trim()) {
+    lines.push(
+      `Video topic / context: ${contextHint.trim()}. Use accurate terminology and appropriate tone for this domain.`
+    );
+  }
+  lines.push(
     `Rules:`,
     `- Translate ALL speech you hear into ${targetLanguage}.`,
     `- NEVER answer questions, NEVER greet, NEVER explain, and NEVER add meta-commentary.`,
     `- Keep translations concise and match the speaker's tone and pacing.`,
     `- If an audio segment contains only silence or pure music with no speech, stay silent.`
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 function arrayBufferToBase64(buffer) {
@@ -165,6 +184,19 @@ function buildVocalRemovedBranch(ctx, sourceNode, destinationNode) {
   airGain.connect(merger, 0, 0);
   airGain.connect(merger, 0, 1);
 
+  // Controllable center-vocal bleed (0 at 100% suppression, 1.0 at 0% suppression)
+  const vocalBandFilter = ctx.createBiquadFilter();
+  vocalBandFilter.type = 'bandpass';
+  vocalBandFilter.frequency.value = 1200;
+  vocalBandFilter.Q.value = 0.5;
+  midVocalBleedGain = ctx.createGain();
+  midVocalBleedGain.gain.value = Math.pow(1 - currentVocalSuppression / 100, 1.5);
+
+  midBus.connect(vocalBandFilter);
+  vocalBandFilter.connect(midVocalBleedGain);
+  midVocalBleedGain.connect(merger, 0, 0);
+  midVocalBleedGain.connect(merger, 0, 1);
+
   merger.connect(destinationNode);
 }
 
@@ -185,11 +217,18 @@ function applyMixGains() {
       : Math.max(0, Math.min(1, currentOrigVolume / 100));
     originalGain.gain.setTargetAtTime(targetOrig, now, 0.04);
   }
+
+  if (midVocalBleedGain) {
+    const clamped = Math.max(0, Math.min(100, currentVocalSuppression));
+    const bleed = Math.pow(1 - clamped / 100, 1.5);
+    midVocalBleedGain.gain.setTargetAtTime(bleed, now, 0.04);
+  }
 }
 
 function updateDucking(isDubbingNow) {
   if (!bgDuckGain || !audioCtx) return;
-  const target = isDubbingNow ? DUCKED_BG_GAIN : 1.0;
+  const duckedLevel = Math.max(0.05, 1 - Math.max(0, Math.min(90, currentDuckingDepth)) / 100);
+  const target = isDubbingNow ? duckedLevel : 1.0;
   const timeConstant = isDubbingNow ? 0.08 : 0.35;
   bgDuckGain.gain.setTargetAtTime(target, audioCtx.currentTime, timeConstant);
 }
@@ -264,6 +303,11 @@ async function schedulePcmPlayback(base64Pcm, mimeType) {
   source.connect(dubbedGain);
 
   const now = audioCtx.currentTime;
+  const queuedAhead = Math.max(0, nextPlayTime - now);
+  // Gently speed up dubbed speech if queue builds up so translation stays in sync
+  const playbackRate = queuedAhead > 3.5 ? 1.08 : queuedAhead > 2.0 ? 1.04 : 1.0;
+  source.playbackRate.value = playbackRate;
+
   if (nextPlayTime < now + 0.015) {
     nextPlayTime = now + 0.03;
   } else if (nextPlayTime - now > 8.0) {
@@ -271,7 +315,7 @@ async function schedulePcmPlayback(base64Pcm, mimeType) {
   }
 
   source.start(nextPlayTime);
-  nextPlayTime += audioBuffer.duration;
+  nextPlayTime += audioBuffer.duration / playbackRate;
 
   activeSources.add(source);
   updateDucking(true);
@@ -349,6 +393,12 @@ function handleServerMessage(data) {
 async function cleanup() {
   isStopping = true;
   isSetupComplete = false;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempts = 0;
+  lastSessionConfig = null;
   currentTranslatedText = '';
   currentOriginalText = '';
   lastDubRms = 0;
@@ -400,6 +450,7 @@ async function cleanup() {
   originalGain = null;
   bgVolumeGain = null;
   bgDuckGain = null;
+  midVocalBleedGain = null;
   bgSyncGate = null;
   bgDelayNode = null;
   dubbedGain = null;
@@ -414,6 +465,164 @@ async function cleanup() {
   isStopping = false;
 }
 
+function scheduleReconnect(reason) {
+  if (isStopping || !lastSessionConfig) return;
+
+  if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+    sendRuntimeMessage({
+      type: MSG.OFFSCREEN_ERROR,
+      error: `Gemini Live disconnected after ${MAX_RECONNECT_ATTEMPTS} reconnect attempts (${reason}).`
+    });
+    cleanup();
+    return;
+  }
+
+  const delayMs = RECONNECT_BACKOFF_MS[reconnectAttempts] ?? 15000;
+  reconnectAttempts += 1;
+  isSetupComplete = false;
+  inActivity = false;
+  segmentChunks = 0;
+  quietChunks = 0;
+  turnHasAudio = false;
+
+  sendRuntimeMessage({
+    type: MSG.OFFSCREEN_STATUS,
+    status: 'reconnecting',
+    attempt: reconnectAttempts
+  });
+
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (isStopping || !lastSessionConfig) return;
+    try {
+      await openGeminiWebSocket(lastSessionConfig);
+      reconnectAttempts = 0;
+      sendRuntimeMessage({ type: MSG.OFFSCREEN_STATUS, status: 'active' });
+    } catch (err) {
+      scheduleReconnect(err?.message || 'Reconnect failed');
+    }
+  }, delayMs);
+}
+
+async function openGeminiWebSocket({
+  apiKey,
+  sourceLanguage,
+  targetLanguage,
+  contextHint,
+  voiceName,
+  model
+}) {
+  if (ws) {
+    try {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(1000, 'Reconnecting');
+      }
+    } catch {
+      // Ignore
+    }
+    ws = null;
+  }
+
+  const normalizedModel = model.startsWith('models/') ? model : `models/${model}`;
+  const wsUrl = `${GEMINI_WS_BASE}?key=${encodeURIComponent(apiKey)}`;
+
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const socket = new WebSocket(wsUrl);
+    ws = socket;
+
+    const timeoutId = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          socket.close();
+        } catch {
+          // Ignore
+        }
+        reject(new Error('Connection to Gemini Live timed out. Check your network and API key.'));
+      }
+    }, 15000);
+
+    socket.onopen = () => {
+      const setupPayload = {
+        setup: {
+          model: normalizedModel,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: voiceName || 'Puck'
+                }
+              }
+            }
+          },
+          systemInstruction: {
+            parts: [{ text: buildSystemInstruction(targetLanguage, sourceLanguage, contextHint) }]
+          },
+          realtimeInputConfig: {
+            activityHandling: 'NO_INTERRUPTION',
+            automaticActivityDetection: {
+              disabled: true
+            }
+          },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {}
+        }
+      };
+
+      socket.send(JSON.stringify(setupPayload));
+    };
+
+    socket.onmessage = async (event) => {
+      try {
+        const rawText = typeof event.data === 'string' ? event.data : await event.data.text();
+        const parsed = JSON.parse(rawText);
+
+        if (parsed.setupComplete && !settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          resolve();
+        }
+
+        handleServerMessage(parsed);
+      } catch (err) {
+        console.error('[Live Video Dubber] Failed to parse server message:', err);
+      }
+    };
+
+    socket.onerror = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeoutId);
+        reject(new Error('WebSocket error connecting to Gemini Live API.'));
+      }
+    };
+
+    socket.onclose = (event) => {
+      clearTimeout(timeoutId);
+      const reason = event.reason || `Code ${event.code}`;
+      if (!settled) {
+        settled = true;
+        reject(
+          new Error(
+            `Gemini Live closed before setup completed (${reason}). Check API key and model name.`
+          )
+        );
+        return;
+      }
+
+      if (!isStopping && ws === socket) {
+        scheduleReconnect(reason);
+      }
+    };
+  });
+}
+
 async function startSession(config) {
   await cleanup();
   isStopping = false;
@@ -421,11 +630,15 @@ async function startSession(config) {
   const {
     streamId,
     apiKey,
+    sourceLanguage = 'Auto-detect',
     targetLanguage,
+    contextHint = '',
     voiceName,
     model,
     splitBackground = true,
     backgroundVolume = 65,
+    vocalSuppression = 85,
+    duckingDepth = 55,
     originalVolume = 0,
     dubbedVolume = 100,
     lipSyncEnabled = true
@@ -434,6 +647,8 @@ async function startSession(config) {
   lipSyncActive = Boolean(lipSyncEnabled);
   splitBackgroundActive = Boolean(splitBackground);
   currentBgVolume = backgroundVolume;
+  currentVocalSuppression = vocalSuppression;
+  currentDuckingDepth = duckingDepth;
   currentOrigVolume = originalVolume;
 
   // 1. Capture the tab's audio stream (Chrome automatically mutes the tab's native audio output)
@@ -495,100 +710,10 @@ async function startSession(config) {
   workletNode.connect(silentGain);
   silentGain.connect(audioCtx.destination);
 
-  // 3. Open Gemini Live WebSocket
-  const normalizedModel = model.startsWith('models/') ? model : `models/${model}`;
-  const wsUrl = `${GEMINI_WS_BASE}?key=${encodeURIComponent(apiKey)}`;
-
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    ws = new WebSocket(wsUrl);
-
-    const timeoutId = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        reject(new Error('Connection to Gemini Live timed out. Check your network and API key.'));
-      }
-    }, 15000);
-
-    ws.onopen = () => {
-      const setupPayload = {
-        setup: {
-          model: normalizedModel,
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: voiceName || 'Puck'
-                }
-              }
-            }
-          },
-          systemInstruction: {
-            parts: [{ text: buildSystemInstruction(targetLanguage) }]
-          },
-          realtimeInputConfig: {
-            // Manual segment boundaries guarantee continuous video/music triggers translation
-            activityHandling: 'NO_INTERRUPTION',
-            automaticActivityDetection: {
-              disabled: true
-            }
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {}
-        }
-      };
-
-      ws.send(JSON.stringify(setupPayload));
-    };
-
-    ws.onmessage = async (event) => {
-      try {
-        const rawText = typeof event.data === 'string' ? event.data : await event.data.text();
-        const parsed = JSON.parse(rawText);
-
-        if (parsed.setupComplete && !settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          resolve();
-        }
-
-        handleServerMessage(parsed);
-      } catch (err) {
-        console.error('[Live Video Dubber] Failed to parse server message:', err);
-      }
-    };
-
-    ws.onerror = () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeoutId);
-        reject(new Error('WebSocket error connecting to Gemini Live API.'));
-      }
-    };
-
-    ws.onclose = (event) => {
-      clearTimeout(timeoutId);
-      const reason = event.reason || `Code ${event.code}`;
-      if (!settled) {
-        settled = true;
-        reject(
-          new Error(
-            `Gemini Live closed before setup completed (${reason}). Check API key and model name.`
-          )
-        );
-        return;
-      }
-
-      if (!isStopping) {
-        sendRuntimeMessage({
-          type: MSG.OFFSCREEN_ERROR,
-          error: `Gemini Live disconnected (${reason}).`
-        });
-        cleanup();
-      }
-    };
-  });
+  // 3. Open Gemini Live WebSocket (with auto-reconnect support)
+  lastSessionConfig = { apiKey, sourceLanguage, targetLanguage, contextHint, voiceName, model };
+  reconnectAttempts = 0;
+  await openGeminiWebSocket(lastSessionConfig);
 
   // 4. Stream 16 kHz PCM16 chunks in explicit activityStart -> audio -> activityEnd segments
   workletNode.port.onmessage = (event) => {
@@ -661,6 +786,8 @@ async function startSession(config) {
 function updateAudioSettings({
   splitBackground,
   backgroundVolume,
+  vocalSuppression,
+  duckingDepth,
   originalVolume,
   dubbedVolume,
   lipSyncEnabled
@@ -670,6 +797,13 @@ function updateAudioSettings({
   }
   if (typeof backgroundVolume === 'number') {
     currentBgVolume = backgroundVolume;
+  }
+  if (typeof vocalSuppression === 'number') {
+    currentVocalSuppression = vocalSuppression;
+  }
+  if (typeof duckingDepth === 'number') {
+    currentDuckingDepth = duckingDepth;
+    updateDucking(activeSources.size > 0);
   }
   if (typeof originalVolume === 'number') {
     currentOrigVolume = originalVolume;

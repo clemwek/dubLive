@@ -6,7 +6,10 @@
   const FADE_DELAY_MS = 5000;
 
   let enabled = true;
+  let dubActive = false;
   let showOriginal = false;
+  let subtitleSize = 'medium';
+  let subtitleOpacity = 84;
   let currentLanguage = '';
   let fadeTimer = null;
   let pendingRender = false;
@@ -15,10 +18,14 @@
 
   let hostEl = null;
   let containerEl = null;
+  let boxEl = null;
   let badgeEl = null;
   let originalEl = null;
   let translatedEl = null;
   let syncBannerEl = null;
+  let miniBarEl = null;
+  let miniLangEl = null;
+  let miniCcBtn = null;
 
   function ensureOverlay() {
     if (hostEl && hostEl.isConnected && containerEl) return;
@@ -138,6 +145,64 @@
       @keyframes lvd-spin {
         to { transform: rotate(360deg); }
       }
+      .lvd-mini {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 8px 5px 10px;
+        border-radius: 999px;
+        background: rgba(10, 12, 16, 0.78);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-size: 11.5px;
+        font-weight: 600;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        pointer-events: auto;
+        opacity: 0.32;
+        transition: opacity 160ms ease;
+      }
+      .lvd-mini.active {
+        display: inline-flex;
+      }
+      .lvd-mini:hover {
+        opacity: 1;
+      }
+      .lvd-mini-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #10b981;
+      }
+      .lvd-mini-btn {
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(255, 255, 255, 0.1);
+        color: #ffffff;
+        border-radius: 999px;
+        padding: 2px 7px;
+        font-size: 10.5px;
+        font-weight: 600;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .lvd-mini-btn:hover {
+        background: rgba(255, 255, 255, 0.22);
+      }
+      .lvd-mini-btn.off {
+        opacity: 0.45;
+      }
+      .lvd-mini-btn.stop {
+        background: rgba(220, 38, 38, 0.85);
+        border-color: rgba(248, 113, 113, 0.4);
+      }
+      .lvd-mini-btn.stop:hover {
+        background: rgba(220, 38, 38, 1);
+      }
     `;
 
     containerEl = document.createElement('div');
@@ -151,7 +216,7 @@
     badgeEl.setAttribute('part', 'badge');
     badgeEl.textContent = 'DUB';
 
-    const boxEl = document.createElement('div');
+    boxEl = document.createElement('div');
     boxEl.className = 'lvd-box';
     boxEl.setAttribute('part', 'box');
 
@@ -174,7 +239,33 @@
     label.className = 'lvd-sync-label';
     syncBannerEl.append(spinner, label);
 
-    shadow.append(style, containerEl, syncBannerEl);
+    miniBarEl = document.createElement('div');
+    miniBarEl.className = 'lvd-mini';
+    const miniDot = document.createElement('span');
+    miniDot.className = 'lvd-mini-dot';
+    miniLangEl = document.createElement('span');
+    miniLangEl.textContent = 'DUB';
+    miniCcBtn = document.createElement('button');
+    miniCcBtn.type = 'button';
+    miniCcBtn.className = 'lvd-mini-btn';
+    miniCcBtn.textContent = 'CC';
+    miniCcBtn.title = 'Toggle subtitles';
+    miniCcBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chrome.runtime.sendMessage({ type: 'MINI_TOGGLE_SUBTITLES' });
+    });
+    const miniStopBtn = document.createElement('button');
+    miniStopBtn.type = 'button';
+    miniStopBtn.className = 'lvd-mini-btn stop';
+    miniStopBtn.textContent = 'Stop';
+    miniStopBtn.title = 'Stop live dubbing';
+    miniStopBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chrome.runtime.sendMessage({ type: 'MINI_STOP_DUBBING' });
+    });
+    miniBarEl.append(miniDot, miniLangEl, miniCcBtn, miniStopBtn);
+
+    shadow.append(style, containerEl, syncBannerEl, miniBarEl);
 
     const mountTarget = document.fullscreenElement || document.documentElement;
     if (hostEl.parentElement !== mountTarget) {
@@ -213,6 +304,10 @@
         syncBannerEl.style.left = '50%';
         syncBannerEl.style.top = '50%';
       }
+      if (miniBarEl) {
+        miniBarEl.style.top = '16px';
+        miniBarEl.style.right = '16px';
+      }
       return;
     }
 
@@ -230,6 +325,10 @@
         syncBannerEl.style.left = `${Math.round(centerX)}px`;
         syncBannerEl.style.top = `${Math.round(centerY)}px`;
       }
+      if (miniBarEl) {
+        miniBarEl.style.top = `${Math.max(10, Math.round(videoRect.top + 12))}px`;
+        miniBarEl.style.right = `${Math.max(10, Math.round(window.innerWidth - videoRect.right + 12))}px`;
+      }
     } else {
       containerEl.style.left = '50%';
       containerEl.style.bottom = '48px';
@@ -237,6 +336,10 @@
       if (syncBannerEl) {
         syncBannerEl.style.left = '50%';
         syncBannerEl.style.top = '50%';
+      }
+      if (miniBarEl) {
+        miniBarEl.style.top = '16px';
+        miniBarEl.style.right = '16px';
       }
     }
   }
@@ -265,6 +368,26 @@
       ensureOverlay();
       positionOverlay();
 
+      const fontSizeMap = {
+        small: 'clamp(13px, 1.5vw, 18px)',
+        medium: 'clamp(16px, 2.1vw, 24px)',
+        large: 'clamp(20px, 2.7vw, 32px)'
+      };
+      translatedEl.style.fontSize = fontSizeMap[subtitleSize] || fontSizeMap.medium;
+      if (boxEl) {
+        const alpha = Math.max(0.15, Math.min(1, subtitleOpacity / 100));
+        boxEl.style.background = `rgba(10, 12, 16, ${alpha.toFixed(2)})`;
+      }
+      if (miniBarEl) {
+        miniBarEl.classList.toggle('active', dubActive);
+        if (miniLangEl) {
+          miniLangEl.textContent = currentLanguage ? `DUB · ${currentLanguage}` : 'DUB';
+        }
+        if (miniCcBtn) {
+          miniCcBtn.classList.toggle('off', !enabled);
+        }
+      }
+
       if (!enabled || (!latestPayload.translated && !latestPayload.original)) {
         containerEl.classList.remove('visible');
         return;
@@ -286,14 +409,16 @@
   }
 
   function clearOverlay() {
+    dubActive = false;
     if (fadeTimer) {
       clearTimeout(fadeTimer);
       fadeTimer = null;
     }
     latestPayload = { translated: '', original: '' };
-    if (containerEl) {
+    if (containerEl || miniBarEl) {
       requestAnimationFrame(() => {
-        containerEl.classList.remove('visible');
+        if (containerEl) containerEl.classList.remove('visible');
+        if (miniBarEl) miniBarEl.classList.remove('active');
       });
     }
   }
@@ -315,6 +440,8 @@
     resizeObserver: null,
     bufferStartedAt: 0,
     firstSpeechOffsetSec: null,
+    targetDelaySec: null,
+    driftTimer: null,
     lastEvictAt: 0,
     seekingRestartTimer: null,
     boundHandlers: null,
@@ -551,11 +678,15 @@
         const target =
           this.firstSpeechOffsetSec !== null ? this.firstSpeechOffsetSec : start;
         ov.currentTime = Math.max(start, Math.min(Math.max(start, end - 0.2), target));
+        this.targetDelaySec = Math.max(1.2, Math.min(8.5, end - ov.currentTime));
       }
 
       if (this.sourceVideo) {
         ov.playbackRate = this.sourceVideo.playbackRate || 1;
       }
+
+      if (this.driftTimer) clearInterval(this.driftTimer);
+      this.driftTimer = setInterval(() => this.correctDrift(), 1000);
 
       if (!this.sourceVideo || !this.sourceVideo.paused) {
         try {
@@ -566,7 +697,49 @@
       }
     },
 
+    correctDrift() {
+      if (
+        this.state !== 'playing' ||
+        !this.overlayVideo ||
+        !this.sourceVideo ||
+        this.sourceVideo.paused ||
+        this.targetDelaySec === null
+      ) {
+        return;
+      }
+
+      const ov = this.overlayVideo;
+      if (!ov.buffered || ov.buffered.length === 0) return;
+
+      const bufStart = ov.buffered.start(0);
+      const bufEnd = ov.buffered.end(ov.buffered.length - 1);
+      const actualDelay = bufEnd - ov.currentTime;
+      const baseRate = this.sourceVideo.playbackRate || 1;
+      const drift = actualDelay - this.targetDelaySec;
+
+      // Hard recovery if tab throttling caused massive lag (> 10s)
+      if (actualDelay > 10.0) {
+        ov.currentTime = Math.max(bufStart, bufEnd - this.targetDelaySec);
+        ov.playbackRate = baseRate;
+        return;
+      }
+
+      // Gentle imperceptible playback-rate nudging to keep lips locked over long videos
+      if (drift > 0.35) {
+        ov.playbackRate = Math.min(2.0, baseRate * 1.04);
+      } else if (drift < -0.35 && actualDelay > 0.5) {
+        ov.playbackRate = Math.max(0.5, baseRate * 0.96);
+      } else if (Math.abs(drift) < 0.18 && Math.abs(ov.playbackRate - baseRate) > 0.005) {
+        ov.playbackRate = baseRate;
+      }
+    },
+
     stop(rewindSource = true) {
+      if (this.driftTimer) {
+        clearInterval(this.driftTimer);
+        this.driftTimer = null;
+      }
+      this.targetDelaySec = null;
       if (this.seekingRestartTimer) {
         clearTimeout(this.seekingRestartTimer);
         this.seekingRestartTimer = null;
@@ -673,14 +846,13 @@
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === 'SUBTITLE_CONFIG') {
+      if (typeof message.active === 'boolean') dubActive = message.active;
       enabled = Boolean(message.enabled);
       showOriginal = Boolean(message.showOriginal);
+      if (message.subtitleSize) subtitleSize = message.subtitleSize;
+      if (typeof message.subtitleOpacity === 'number') subtitleOpacity = message.subtitleOpacity;
       if (message.language) currentLanguage = message.language;
-      if (!enabled) {
-        clearOverlay();
-      } else {
-        scheduleRender();
-      }
+      scheduleRender();
       return;
     }
 

@@ -1,14 +1,20 @@
 export const DEFAULT_SETTINGS = {
   apiKey: '',
+  sourceLanguage: 'Auto-detect',
   targetLanguage: 'English',
+  contextHint: '',
   voiceName: 'Puck',
   model: 'gemini-2.5-flash-native-audio-preview-12-2025',
   splitBackground: true,
   backgroundVolume: 65,
+  vocalSuppression: 85,
+  duckingDepth: 55,
   originalVolume: 0,
   dubbedVolume: 100,
   subtitlesEnabled: true,
   showOriginalSubtitle: false,
+  subtitleSize: 'medium',
+  subtitleOpacity: 84,
   lipSyncEnabled: true
 };
 
@@ -60,7 +66,12 @@ export const MSG = {
   START_DUBBING: 'START_DUBBING',
   STOP_DUBBING: 'STOP_DUBBING',
   GET_STATE: 'GET_STATE',
+  GET_TRANSCRIPT: 'GET_TRANSCRIPT',
   UPDATE_AUDIO_SETTINGS: 'UPDATE_AUDIO_SETTINGS',
+
+  // Content Script -> Service Worker (mini-controller)
+  MINI_TOGGLE_SUBTITLES: 'MINI_TOGGLE_SUBTITLES',
+  MINI_STOP_DUBBING: 'MINI_STOP_DUBBING',
 
   // Service Worker -> Offscreen
   OFFSCREEN_START: 'OFFSCREEN_START',
